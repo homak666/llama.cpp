@@ -2311,6 +2311,13 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
 }
 
 int llama_context::encode(const llama_batch_ext & batch_inp) {
+    // encode() fills the full-vocab logits via D2H, so any fast top-k
+    // state from a previous decode must not remain live: get_logits*()
+    // would otherwise wrongly return nullptr.
+    sampling.fast_topk_count.clear();
+    sampling.fast_topk_stride = 0;
+    sampling.fast_topk_used = false;
+
     if (batch_inp.tokens.empty()) {
         LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
         return -1;
@@ -2579,6 +2586,13 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
 }
 
 int llama_context::decode(const llama_batch_ext & batch_inp) {
+    // Invalidate the previous decode's fast top-k state up front, above
+    // the first process_ubatch(): a failed decode must not leave a
+    // previous decode's flag/rows live for get_*() accessors.
+    sampling.fast_topk_count.clear();
+    sampling.fast_topk_stride = 0;
+    sampling.fast_topk_used = false;
+
     if (!memory) {
         LLAMA_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
         return encode(batch_inp);
@@ -2880,12 +2894,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         auto * t_embd_span = cparams.embeddings && ubatch.span ? res->get_embd_span() : nullptr;
 
-        // clear stale fast top-k counts for this ubatch slice
-        if (n_outputs_prev == 0) {
-            sampling.fast_topk_count.assign(std::max<int64_t>(n_outputs_all, 0), 0);
-            sampling.fast_topk_stride = 0;
-            sampling.fast_topk_used = false;
-        }
         // extract logits (with fast GPU-side exact Top-K when eligible!)
         if (logits.data && t_logits && n_outputs > 0 && needs_raw_logits(ubatch, sampling.samplers)) {
             ggml_backend_t backend_res = ggml_backend_sched_get_tensor_backend(sched.get(), t_logits);
@@ -3383,6 +3391,26 @@ void llama_context::output_reorder() {
             std::swap(sampling.logits_count[i0],     sampling.logits_count[i1]);
             std::swap(sampling.probs_count[i0],      sampling.probs_count[i1]);
             std::swap(sampling.candidates_count[i0], sampling.candidates_count[i1]);
+        }
+
+        // Fast top-k rows are indexed by output row (see the sampled
+        // accessors), so permute them with the other output rows.
+        // This is independent of the sampler block above: the fast
+        // path requires no backend samplers.
+        if (sampling.fast_topk_stride > 0 &&
+            i0 < sampling.fast_topk_count.size() &&
+            i1 < sampling.fast_topk_count.size() &&
+            (i0 + 1) * (size_t) sampling.fast_topk_stride <= sampling.fast_topk_logits.size() &&
+            (i1 + 1) * (size_t) sampling.fast_topk_stride <= sampling.fast_topk_logits.size() &&
+            (i0 + 1) * (size_t) sampling.fast_topk_stride <= sampling.fast_topk_ids.size() &&
+            (i1 + 1) * (size_t) sampling.fast_topk_stride <= sampling.fast_topk_ids.size()) {
+            for (uint64_t k = 0; k < (uint64_t) sampling.fast_topk_stride; ++k) {
+                std::swap(sampling.fast_topk_logits[(size_t) i0 * (size_t) sampling.fast_topk_stride + k],
+                          sampling.fast_topk_logits[(size_t) i1 * (size_t) sampling.fast_topk_stride + k]);
+                std::swap(sampling.fast_topk_ids[(size_t) i0 * (size_t) sampling.fast_topk_stride + k],
+                          sampling.fast_topk_ids[(size_t) i1 * (size_t) sampling.fast_topk_stride + k]);
+            }
+            std::swap(sampling.fast_topk_count[i0], sampling.fast_topk_count[i1]);
         }
     }
 
