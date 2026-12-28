@@ -1402,6 +1402,11 @@ enum llama_pooling_type llama_context::pooling_type() const {
 float * llama_context::get_logits() {
     output_reorder();
 
+    // when the fast top-k path produced the outputs, the full-vocab logits
+    // buffer was never filled (see decode): return nullptr instead of stale data
+    if (sampling.fast_topk_used) {
+        return nullptr;
+    }
     return logits.data;
 }
 
@@ -1436,6 +1441,11 @@ int64_t llama_context::output_resolve_row(int32_t i) const {
 
 float * llama_context::get_logits_ith(int32_t i) {
     output_reorder();
+
+    // see get_logits(): no full-vocab logits were materialized for this decode
+    if (sampling.fast_topk_used) {
+        return nullptr;
+    }
 
     try {
         if (logits.data == nullptr) {
@@ -2874,6 +2884,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (n_outputs_prev == 0) {
             sampling.fast_topk_count.assign(std::max<int64_t>(n_outputs_all, 0), 0);
             sampling.fast_topk_stride = 0;
+            sampling.fast_topk_used = false;
         }
         // extract logits (with fast GPU-side exact Top-K when eligible!)
         if (logits.data && t_logits && n_outputs > 0 && needs_raw_logits(ubatch, sampling.samplers)) {
@@ -2914,6 +2925,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         if (!any_ov) {
                             sampling.fast_topk_stride = k_use;
                             sampling.fast_topk_count.assign((size_t) n_outputs, (uint32_t) k_use);
+                            sampling.fast_topk_used = true;
                             used_fast_topk = true;
                         }
                     }
@@ -5306,6 +5318,13 @@ float * llama_get_logits(llama_context * ctx) {
 
 float * llama_get_logits_ith(llama_context * ctx, int32_t i) {
     ctx->synchronize();
+
+    // get_sampled_logits_ith() returns a k-wide top-k row when fast_topk is
+    // active; that is not full-vocab logits. Skip it and let get_logits_ith()
+    // report nullptr (the full buffer was never filled for this decode).
+    if (ctx->fast_topk_used()) {
+        return ctx->get_logits_ith(i);
+    }
 
     float * res = nullptr;
 

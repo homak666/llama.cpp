@@ -299,6 +299,7 @@ public:
 
     bool set_sampler(llama_seq_id seq_id, llama_sampler * sampler);
     void set_fast_topk(llama_seq_id seq_id, int32_t k);
+    bool fast_topk_used() const { return sampling.fast_topk_used; }
 
 private:
     llm_graph_result * get_gf_res_prev();
@@ -412,6 +413,7 @@ private:
         std::vector<uint32_t>    fast_topk_overflow;
         std::vector<uint32_t>    fast_topk_count;
         int32_t                  fast_topk_stride = 0;
+        bool                     fast_topk_used = false;
     };
 
     sampling_info sampling;
