@@ -564,6 +564,7 @@ struct server_slot {
         n_predict_max = -1;
 
         llama_set_sampler(ctx_tgt, id, nullptr);
+        llama_set_fast_topk(ctx_tgt, id, 0);
 
         // clear alora start
         alora_invocation_start = -1;
@@ -2345,6 +2346,52 @@ private:
                 llama_set_sampler(ctx_tgt, slot.id, common_sampler_get(slot.smpl.get()));
             } else {
                 llama_set_sampler(ctx_tgt, slot.id, nullptr);
+            }
+
+            {
+                int32_t fast_k = 0;
+                const auto & sp = task.params.sampling;
+                const bool spec_prob = slot.use_spec_rejection() && params_base.speculative.draft.probabilistic;
+                const bool eligible =
+                    !use_backend_sampling &&
+                    task.type != SERVER_TASK_TYPE_TTS &&
+                    sp.n_probs == 0 &&
+                    sp.grammar.empty() &&
+                    sp.reasoning_budget_tokens < 0 &&
+                    !sp.reasoning_control &&
+                    sp.penalty_repeat == 1.0f &&
+                    sp.penalty_freq == 0.0f &&
+                    sp.penalty_present == 0.0f &&
+                    sp.dry_multiplier == 0.0f &&
+                    sp.top_n_sigma < 0.0f &&
+                    sp.logit_bias.empty() &&
+                    sp.mirostat == 0 &&
+                    sp.adaptive_target < 0.0f &&
+                    !spec_prob;
+                if (eligible) {
+                    if (sp.temp == 0.0f && sp.dynatemp_range == 0.0f) {
+                        fast_k = 1;
+                    } else {
+                        for (const auto st : sp.samplers) {
+                            if (st == COMMON_SAMPLER_TYPE_TOP_K) {
+                                if (sp.top_k >= 1 && sp.top_k <= 256) {
+                                    fast_k = sp.top_k;
+                                }
+                                break;
+                            }
+                            if (st == COMMON_SAMPLER_TYPE_TOP_P ||
+                                st == COMMON_SAMPLER_TYPE_MIN_P ||
+                                st == COMMON_SAMPLER_TYPE_TYPICAL_P ||
+                                st == COMMON_SAMPLER_TYPE_XTC ||
+                                st == COMMON_SAMPLER_TYPE_TEMPERATURE ||
+                                st == COMMON_SAMPLER_TYPE_ADAPTIVE_P) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                llama_set_fast_topk(ctx_tgt, slot.id, fast_k);
+                SLT_DBG(slot, "fast_topk = %d\n", fast_k);
             }
 
             SLT_TRC(slot, "sampler chain: %s\n", common_sampler_print(slot.smpl.get()).c_str());

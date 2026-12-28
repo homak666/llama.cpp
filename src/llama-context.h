@@ -298,6 +298,7 @@ public:
         uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx, bool split_only = false, size_t * sizes = nullptr);
 
     bool set_sampler(llama_seq_id seq_id, llama_sampler * sampler);
+    void set_fast_topk(llama_seq_id seq_id, int32_t k);
 
 private:
     llm_graph_result * get_gf_res_prev();
@@ -403,6 +404,14 @@ private:
 
         // optimization
         std::vector<llama_token> token_ids_full_vocab;
+
+        // Fast GPU Top-K logits extraction (avoids 12.9 MB D2H + 202K CPU sort on SPLIT_MODE_TENSOR)
+        std::map<llama_seq_id, int32_t> fast_topk_k;
+        std::vector<float>       fast_topk_logits;
+        std::vector<llama_token> fast_topk_ids;
+        std::vector<uint32_t>    fast_topk_overflow;
+        std::vector<uint32_t>    fast_topk_count;
+        int32_t                  fast_topk_stride = 0;
     };
 
     sampling_info sampling;

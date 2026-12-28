@@ -3,6 +3,7 @@
 #include "ggml-backend-impl.h"
 
 #include "ggml-cuda/allreduce.cuh"
+#include "ggml-cuda/logits-topk.cuh"
 #include "ggml-cuda/common-arch.cuh"
 #include "ggml-cuda/common-context.cuh"
 #include "ggml-cuda/common-launch.cuh"
@@ -89,6 +90,7 @@
 #include <mutex>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -4324,6 +4326,72 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
     GGML_UNUSED(reg);
 }
 
+static bool ggml_backend_cuda_extract_logits_topk(
+        ggml_backend_t backend,
+        const struct ggml_tensor * t_logits,
+        int32_t * h_out_ids,
+        float * h_out_vals,
+        uint32_t * h_overflow,
+        int32_t n_rows,
+        int32_t k) {
+    if (!backend || !ggml_backend_is_cuda(backend) || !t_logits || t_logits->type != GGML_TYPE_F32) {
+        return false;
+    }
+    if (n_rows <= 0 || n_rows > 64 || k <= 0 || k > 256 || !ggml_is_contiguous(t_logits)) {
+        return false;
+    }
+    const int64_t n_vocab = t_logits->ne[0];
+    if (n_vocab <= 0 || n_vocab > 2000000) {
+        return false;
+    }
+    auto * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+    const int dev = cuda_ctx->device;
+    ggml_cuda_set_device(dev);
+    cudaStream_t stream = cuda_ctx->stream();
+
+    struct OutBuf {
+        bool ready = false;
+        int32_t  * d_ids = nullptr;
+        float    * d_vals = nullptr;
+        uint32_t * d_ov = nullptr;
+        int32_t  * h_ids = nullptr;
+        float    * h_vals = nullptr;
+        uint32_t * h_ov = nullptr;
+    };
+    static std::mutex out_mtx;
+    static OutBuf bufs[GGML_CUDA_MAX_DEVICES];
+    OutBuf & b = bufs[dev];
+    if (!b.ready) {
+        std::lock_guard<std::mutex> lk(out_mtx);
+        if (!b.ready) {
+            const size_t max_items = (size_t) 64 * 256;
+            CUDA_CHECK(cudaMalloc(&b.d_ids,  max_items * sizeof(int32_t)));
+            CUDA_CHECK(cudaMalloc(&b.d_vals, max_items * sizeof(float)));
+            CUDA_CHECK(cudaMalloc(&b.d_ov,   64 * sizeof(uint32_t)));
+            CUDA_CHECK(cudaHostAlloc(&b.h_ids,  max_items * sizeof(int32_t), cudaHostAllocDefault));
+            CUDA_CHECK(cudaHostAlloc(&b.h_vals, max_items * sizeof(float),   cudaHostAllocDefault));
+            CUDA_CHECK(cudaHostAlloc(&b.h_ov,   64 * sizeof(uint32_t),       cudaHostAllocDefault));
+            b.ready = true;
+        }
+    }
+
+    ggml_cuda_logits_topk_f32(
+        (const float *) t_logits->data,
+        b.d_ids, b.d_vals, b.d_ov,
+        n_rows, (int) n_vocab, k, dev, stream);
+
+    const size_t n_elems = (size_t) n_rows * k;
+    CUDA_CHECK(cudaMemcpyAsync(b.h_ids,  b.d_ids,  n_elems * sizeof(int32_t), cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaMemcpyAsync(b.h_vals, b.d_vals, n_elems * sizeof(float),   cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaMemcpyAsync(b.h_ov,   b.d_ov,   (size_t) n_rows * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+
+    std::memcpy(h_out_ids,  b.h_ids,  n_elems * sizeof(int32_t));
+    std::memcpy(h_out_vals, b.h_vals, n_elems * sizeof(float));
+    std::memcpy(h_overflow, b.h_ov,   (size_t) n_rows * sizeof(uint32_t));
+    return true;
+}
+
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     GGML_UNUSED(reg);
     if (strcmp(name, "ggml_backend_comm_init") == 0) {
@@ -4348,6 +4416,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_cuda_get_features;
+    }
+    if (strcmp(name, "ggml_backend_cuda_extract_logits_topk") == 0) {
+        return (void *)ggml_backend_cuda_extract_logits_topk;
     }
     return nullptr;
 }

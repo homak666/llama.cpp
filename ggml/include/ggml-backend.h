@@ -100,6 +100,16 @@ extern "C" {
     GGML_API void ggml_backend_tensor_get_n (const struct ggml_tensor * const * tensors,       void * data, const size_t * offsets, const size_t * sizes, const size_t * data_offsets, size_t n_tensors);
     GGML_API void ggml_backend_tensor_memset(      struct ggml_tensor * tensor,     uint8_t value, size_t offset, size_t size);
 
+    // Fast GPU-side exact Top-K logits extraction (returns false if unsupported; caller falls back to full D2H).
+    GGML_API bool ggml_backend_extract_logits_topk(
+            ggml_backend_t backend,
+            const struct ggml_tensor * t_logits,
+            int32_t * h_out_ids,
+            float * h_out_vals,
+            uint32_t * h_overflow,
+            int32_t n_rows,
+            int32_t k);
+
     GGML_API void ggml_backend_synchronize(ggml_backend_t backend);
 
     GGML_API ggml_backend_graph_plan_t ggml_backend_graph_plan_create(ggml_backend_t backend, struct ggml_cgraph * cgraph);

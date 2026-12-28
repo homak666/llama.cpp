@@ -2834,3 +2834,40 @@ ggml_backend_t ggml_backend_meta_simple_backend(ggml_backend_t meta_backend, siz
     const ggml_backend_meta_context * backend_ctx = (const ggml_backend_meta_context *) meta_backend->context;
     return backend_ctx->backend_configs[index].backend;
 }
+
+bool ggml_backend_extract_logits_topk(
+        ggml_backend_t backend,
+        const struct ggml_tensor * t_logits,
+        int32_t * h_out_ids,
+        float * h_out_vals,
+        uint32_t * h_overflow,
+        int32_t n_rows,
+        int32_t k) {
+    if (!backend || !t_logits || !h_out_ids || !h_out_vals || !h_overflow) {
+        return false;
+    }
+    ggml_backend_t simple_backend = backend;
+    const struct ggml_tensor * simple_logits = t_logits;
+    if (ggml_backend_is_meta(backend)) {
+        if (!t_logits->buffer || !ggml_backend_buffer_is_meta(t_logits->buffer)) {
+            return false;
+        }
+        const auto ss = ggml_backend_meta_get_split_state(t_logits, /*assume_sync=*/true);
+        if (ss.axis != GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+            return false;
+        }
+        simple_backend = ggml_backend_meta_simple_backend(backend, 0);
+        simple_logits  = ggml_backend_meta_buffer_simple_tensor(t_logits, 0);
+    }
+    if (!simple_backend || !simple_logits) {
+        return false;
+    }
+    using topk_fn_t = bool (*)(ggml_backend_t, const struct ggml_tensor *, int32_t *, float *, uint32_t *, int32_t, int32_t);
+    ggml_backend_dev_t dev = ggml_backend_get_device(simple_backend);
+    if (!dev) return false;
+    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+    if (!reg) return false;
+    auto fn = (topk_fn_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_extract_logits_topk");
+    if (!fn) return false;
+    return fn(simple_backend, simple_logits, h_out_ids, h_out_vals, h_overflow, n_rows, k);
+}
