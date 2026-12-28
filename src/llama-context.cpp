@@ -2883,7 +2883,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
             static const bool fast_topk_env = []() {
                 const char * e = std::getenv("LLAMA_FAST_TOPK");
-                return e == nullptr || std::atoi(e) != 0;
+                return e != nullptr && std::atoi(e) != 0;
             }();
             bool used_fast_topk = false;
             int32_t k_use = 0;
