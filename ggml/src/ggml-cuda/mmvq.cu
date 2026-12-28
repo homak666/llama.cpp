@@ -710,6 +710,9 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
                 if (small_k) {
                     return nwarps;
                 }
+                if (type == GGML_TYPE_Q4_K && (table_id == MMVQ_PARAMETERS_TURING || table_id == MMVQ_PARAMETERS_GENERIC)) {
+                    return 2;
+                }
                 if (table_id == MMVQ_PARAMETERS_GB10) {
                     return type == GGML_TYPE_IQ2_S || type == GGML_TYPE_IQ3_S ? 2 : 1;
                 }
